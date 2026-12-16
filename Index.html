@@ -1,0 +1,94 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Hourly Work Log</title>
+<meta name="claude:search" content="A timesheet for logging what you did in each working hour. Entries are saved per day and can be exported to Excel or copied as text.">
+<style>
+:root{--bg:#eef0ec;--card:#fff;--fg:#22302c;--mut:#6d7a75;--line:#d8ddd7;--acc:#2f5d50;--on:#fff;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#111418;--card:#1a1f25;--fg:#e8ebef;--mut:#9aa4af;--line:#303741;--acc:#35b4cc;--on:#06222a;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#111418;--card:#1a1f25;--fg:#e8ebef;--mut:#9aa4af;--line:#303741;--acc:#35b4cc;--on:#06222a;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px "Segoe UI",system-ui,sans-serif}
+main{max-width:760px;margin:auto;padding:16px}h1{font-size:20px;margin:0 0 4px}h2{font-size:16px}
+input,select,textarea,button{font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px;min-width:0}
+button{cursor:pointer}.p{background:var(--acc);color:var(--on);border-color:var(--acc)}
+.bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0}
+.row{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px;margin:8px 0}
+.row .bar{margin:0 0 6px}.row select.cat{flex:1}textarea{width:100%;resize:vertical}
+.mut{color:var(--mut);font-size:13px}#hist button{display:block;width:100%;text-align:left;margin:4px 0}
+</style>
+<main>
+<h1>Hourly Work Log</h1><div id="msg" class="mut">Loading…</div>
+<fieldset id="app" disabled style="border:0;padding:0;margin:0;min-width:0">
+<div class="bar"><button id="prev" aria-label="Previous day">‹</button><input type="date" id="date"><button id="next" aria-label="Next day">›</button><b id="total"></b></div>
+<div id="rows"></div>
+<div class="bar"><button id="add">+ Add slot</button><button id="copyPrev">Copy last logged day</button><button id="copyTxt">Copy day as text</button><button id="clear">Clear day</button></div>
+<textarea id="out" hidden rows="10" readonly></textarea>
+<h2>Excel export</h2>
+<div class="bar"><input type="date" id="from"> to <input type="date" id="to"><button id="xl" class="p">Download Excel</button></div>
+<h2>Logged days</h2><div id="hist"></div>
+</fieldset>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script>
+const $=id=>document.getElementById(id),CATS=['Electrical Design','Instrumentation Design','AutoCAD Electrical','P&ID Documentation','Meeting','Training','Documentation','Email / Coordination','Other','Break'];
+const iso=d=>new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10);
+const mins=t=>{const[h,m]=t.split(':');return h*60+ +m},clock=n=>String(Math.floor(n/60)%24).padStart(2,'0')+':'+String(n%60).padStart(2,'0');
+let all={},col=null,day=iso(new Date()),dirty=new Set(),busy=false,timer,dl=null;
+const template=()=>['09:00','10:00','11:00','12:00','13:00','13:30','14:30','15:30','16:30'].map((s,i)=>({s,h:i==4?.5:1,c:i==4?'Break':CATS[0],n:''}));
+const rows=()=>all[day]||(all[day]=template());
+const worked=r=>r.reduce((a,x)=>a+(x.c=='Break'?0:x.h),0);
+const logged=()=>Object.keys(all).filter(d=>all[d].some(x=>x.n.trim())).sort();
+const el=(tag,props)=>Object.assign(document.createElement(tag),props);
+function save(){dirty.add(day);$('msg').textContent='Saving…';clearTimeout(timer);timer=setTimeout(flush,700)}
+async function flush(){
+if(busy)return;busy=true;
+try{for(const d of [...dirty]){dirty.delete(d);
+ try{if(col)await col.doc(d).set({rows:all[d]});else localStorage.setItem('wl',JSON.stringify(all))}
+ catch(e){dirty.add(d);throw e}}
+ $('msg').textContent=col?'Saved to your private storage':'Saved in this browser only';
+}catch(e){$('msg').textContent='Not saved. Keep this page open and edit again to retry.'}
+busy=false;if(dirty.size&&$('msg').textContent[0]!='N')flush()}
+function totals(){const t=worked(rows().filter(x=>x.n.trim())),p=worked(rows());$('total').textContent=`${t} of ${p} h filled`+(p<8?' · under 8 h':'')}
+function history(){$('hist').replaceChildren(...logged().reverse().slice(0,31).map(d=>el('button',{textContent:`${d} · ${worked(all[d].filter(x=>x.n.trim()))} h`,onclick:()=>go(d)})))}
+function chain(i){const r=rows();for(let k=i+1;k<r.length;k++)r[k].s=clock(mins(r[k-1].s)+r[k-1].h*60)}
+function render(){
+$('date').value=day;$('out').hidden=true;
+$('rows').replaceChildren(...rows().map((x,i)=>{
+ const s=el('input',{type:'time',value:x.s,onchange:e=>{if(!e.target.value)return;x.s=e.target.value;chain(i);save();render()}});
+ const h=el('select',{onchange:e=>{x.h=+e.target.value;chain(i);save();render()}});[.5,1,1.5,2].forEach(v=>h.add(new Option(v+' h',v)));h.value=x.h;
+ const c=el('select',{className:'cat',onchange:e=>{x.c=e.target.value;save();totals()}});CATS.forEach(v=>c.add(new Option(v)));c.value=x.c;
+ const del=el('button',{textContent:'✕',ariaLabel:'Delete slot',onclick:()=>{rows().splice(i,1);save();render()}});
+ const n=el('textarea',{rows:2,value:x.n,placeholder:'What did you do?',oninput:e=>{x.n=e.target.value;save();totals()},onchange:history});
+ const top=el('div',{className:'bar'});top.append(s,h,c,del);const box=el('div',{className:'row'});box.append(top,n);return box}));
+totals();history()}
+function go(d){if(d){day=d;render()}}
+const step=n=>{const d=new Date(day+'T12:00');d.setDate(d.getDate()+n);go(iso(d))};
+$('prev').onclick=()=>step(-1);$('next').onclick=()=>step(1);$('date').onchange=e=>go(e.target.value);
+$('add').onclick=()=>{const l=rows().at(-1);rows().push({s:l?clock(mins(l.s)+l.h*60):'09:00',h:.5,c:CATS[0],n:''});save();render()};
+$('copyPrev').onclick=()=>{const p=logged().filter(d=>d<day).at(-1);if(!p)return $('msg').textContent='No earlier day to copy.';if(rows().some(x=>x.n.trim()))return $('msg').textContent='Clear this day first, so nothing is overwritten.';all[day]=all[p].map(x=>({...x}));save();render()};
+let armed=0;$('clear').onclick=e=>{const b=e.target;if(!armed){b.textContent='Tap again to clear';armed=setTimeout(()=>{armed=0;b.textContent='Clear day'},3000);return}clearTimeout(armed);armed=0;b.textContent='Clear day';all[day]=template();save();render()};
+$('copyTxt').onclick=async()=>{const t=day+'\n'+rows().filter(x=>x.n.trim()).map(x=>`${x.s}-${clock(mins(x.s)+x.h*60)} | ${x.c} | ${x.n}`).join('\n');try{await navigator.clipboard.writeText(t);$('msg').textContent='Copied.'}catch(e){$('out').hidden=false;$('out').value=t;$('out').select()}};
+$('xl').onclick=async()=>{
+const days=logged().filter(d=>d>=$('from').value&&d<=$('to').value);
+if(!days.length)return $('msg').textContent='No entries in that date range.';
+const log=[['Date','Day','From','To','Hours','Category','Work done']],sum=[['Date','Day','Hours worked','Status']];
+for(const d of days){const wd=new Date(d+'T12:00').toLocaleDateString('en-GB',{weekday:'short'}),r=all[d].filter(x=>x.n.trim());
+ r.forEach(x=>log.push([d,wd,x.s,clock(mins(x.s)+x.h*60),x.h,x.c,x.n]));
+ const t=worked(r);sum.push([d,wd,t,t>=8?'Full day':'Under 8 h'])}
+const wb=XLSX.utils.book_new();
+[[log,'Work Log',[11,6,7,7,7,24,70]],[sum,'Daily Summary',[11,6,14,12]]].forEach(([a,name,w])=>{const ws=XLSX.utils.aoa_to_sheet(a);ws['!cols']=w.map(wch=>({wch}));ws['!autofilter']={ref:ws['!ref']};XLSX.utils.book_append_sheet(wb,ws,name)});
+const filename=`Timesheet_${$('from').value}_to_${$('to').value}.xlsx`;
+try{if(dl)await dl.save({filename,data:new Blob([XLSX.write(wb,{type:'array',bookType:'xlsx'})])});else XLSX.writeFile(wb,filename)}
+catch(e){$('msg').textContent='Download did not complete.'}};
+(async()=>{
+try{
+ const use=n=>window.claude?claude.use(n):null;
+ const[db,user]=await Promise.all([use('db'),use('user')]);dl=await use('downloads');
+ const id=user&&await user.id();
+ if(db&&id){col=db.collection('data/users/'+id);(await col.get()).docs.forEach(d=>all[d.id]=JSON.parse(JSON.stringify(d.data().rows||[])))}
+ else{try{all=JSON.parse(localStorage.getItem('wl'))||{}}catch(e){}}
+ $('from').value=day.slice(0,8)+'01';$('to').value=day;
+ $('app').disabled=false;$('msg').textContent=col?'Saved to your private storage':'Saved in this browser only';render();
+}catch(e){$('msg').textContent='Could not load your saved entries. Reload to try again.'}
+})();
+</script>
